@@ -273,6 +273,8 @@ final class Agent {
             int toolsUsed = 0;
             emptyRetries = 0;
             questionsThisTurn = 0;
+            whyFirst = isWhyQuestion(userText);
+            denyNote = null;
             boolean nudged = false;
             for (int i = 0; i < 60; i++) {
                 if (stop) { repair(); ui.reply("עצרתי לפי בקשתך."); return; }
@@ -411,6 +413,10 @@ final class Agent {
         } catch (Exception e) {
             out.put("error", String.valueOf(e));
         }
+        if (denyNote != null) {   // a change blocked by the first-answer rule is not a refusal by the user
+            if (out.optString("result").startsWith("USER_DENIED")) out.put("result", denyNote);
+            denyNote = null;
+        }
         return new JSONObject().put("functionResponse", new JSONObject().put("name", name).put("response", out));
     }
 
@@ -419,8 +425,27 @@ final class Agent {
         return allow(purpose, cmd, root, risk, need, false);
     }
 
+    /** First answer to a "why / what is wrong" question: investigate only, no changes yet (enforced here, not only in the prompt). */
+    private boolean whyFirst;
+    private String denyNote;
+
+    static boolean isWhyQuestion(String t) {
+        if (t == null) return false;
+        String s = t.trim();
+        if (s.length() < 4) return false;
+        if (s.matches("(?s).*(תתקן|תפתור|תנקה|תעצור|תמחק|תבצע|תעשה|תסיר|תשבית|תתקין|תפעיל|תכבה|תשנה|תאפס|תוריד|תגביל|תחזיר|fix|install|delete|clear|disable).*")) return false;
+        return s.matches("(?s).*(למה|מדוע|מה הבעיה|מה גורם|מה קורה|מה הסיבה|לא עובד|לא עובדת|לא נפתח|קורס|קורסת|נתקע|איטי|מתרוקנ|מתחמם|לא מגיע|why|what.s wrong).*");
+    }
+
     private boolean allow(String purpose, String cmd, boolean root, String risk, boolean need, boolean force) {
         if (!need) return true;
+        if (whyFirst && !"read_only".equals(risk)) {
+            denyNote = "NOT YET (app rule, the user did not refuse): this is your FIRST answer to a 'why/what is wrong' question, so nothing may be changed yet. "
+                + "Finish the read-only investigation, then answer with your findings and offer this action as one of the options (ask_user buttons, or [option] lines). "
+                + "It can run after the user picks it.";
+            ui.status("קודם אבחון, בלי שינויים…");
+            return false;
+        }
         if (auto && !force && !risk.equals("dangerous") && !Safety.sensitive(cmd)) return true;
         ui.status("ממתין לאישור שלך…");
         return ui.confirm(purpose, cmd, root, risk);
@@ -1219,6 +1244,7 @@ final class Agent {
         if (stop) throw new Stopped();
         String shownNote = diagShown ? " Your diagnosis was ALREADY shown to the user above the question: do NOT repeat or re-summarize it." : "";
         diagShown = false;
+        if (ans != null) whyFirst = false;
         out.put("answer", ans == null ? "DISMISSED: the user closed the question without choosing. Treat it as NO / not now. Do NOT ask it again or rephrase it, "
             + "do not ask another question now; reply in one or two short sentences and stop." + shownNote
             : ans + "." + shownNote + " Act on this choice now; then answer only with what you did and its result.");
@@ -1584,6 +1610,8 @@ final class Agent {
             + "PART 2, options instead of deciding alone: after the findings, offer 2-4 next steps (deeper checks you can run, or fixes), each with what it would show or fix and its risk, "
             + "and give them to the user with ask_user (the answer text you write together with the ask_user call is shown to the user as your answer). "
             + "If you end a final answer with choices instead, put each choice alone on the LAST lines as [short choice text]: the app turns those lines into buttons. "
+            + "EXACT FORMAT, nothing after them (no closing question, no numbering, no bold):\n[נקה מטמון של YouTube]\n[הצג את הקבצים הגדולים]\n[לא עכשיו]\n"
+            + "Never end with a numbered list of recommendations or with an 'A or B?' question instead of these lines. "
             + "Run read-only checks yourself without asking; ask before longer investigations and before ANY change. After the choice, do it and report in the same structure.\n"
             + "PLAYBOOKS (follow them):\n"
             + "- the user names a time ('אתמול בערב', 'לפני שעה', 'מאז יום ראשון'): investigate timeline for that window (convert to dates; today is " + new java.text.SimpleDateFormat("yyyy-MM-dd EEEE HH:mm", java.util.Locale.US).format(new java.util.Date()) + ").\n"

@@ -1640,12 +1640,73 @@ public class MainActivity extends Activity {
         return opts.size() >= 2 && opts.size() <= 6 ? opts : new ArrayList<String>();
     }
 
+    /** "האם תרצה שאבדוק X או שאנסה Y?" at the end: buttons X / Y. */
+    static List<String> orOptions(String text) {
+        List<String> o = new ArrayList<String>();
+        String t = text.trim();
+        if (!t.endsWith("?")) return o;
+        int cut = Math.max(t.lastIndexOf('\n', t.length() - 2), Math.max(t.lastIndexOf(". ", t.length() - 2), t.lastIndexOf("? ", t.length() - 2)));
+        String q = t.substring(cut + 1).trim();
+        q = q.substring(0, q.length() - 1).trim();
+        if (!(q.startsWith("האם") || q.startsWith("תרצה") || q.startsWith("רוצה") || q.startsWith("להמשיך") || q.startsWith("לנסות"))) return o;
+        String[] parts = q.split(" או ");
+        if (parts.length < 2 || parts.length > 3) return o;
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim().replaceFirst("^(האם\\s+)?(תרצה|תרצי|תרצו|רוצה|לרצונך)?\\s*(ש|שאני\\s+|ש-)?", "").replaceFirst("^ש", "").trim();
+            if (p.startsWith("שאני ")) p = p.substring(5);
+            if (p.length() < 3 || p.length() > 70) return new ArrayList<String>();
+            o.add(p);
+        }
+        return o;
+    }
+
+    /** A numbered list of next steps under "מה מומלץ לעשות" / "אפשרויות" at the end: one button per item (its bold title). */
+    static List<String> listOptions(String text) {
+        List<String> o = new ArrayList<String>();
+        String[] lines = text.trim().split("\n");
+        java.util.regex.Pattern item = java.util.regex.Pattern.compile("^\\s*\\d+[.)]\\s+(.+)$");
+        int i = lines.length - 1;
+        while (i >= 0 && lines[i].trim().isEmpty()) i--;
+        if (i >= 0 && lines[i].trim().endsWith("?") && !item.matcher(lines[i]).find()) i--;   // one closing question after the list is fine
+        List<String> items = new ArrayList<String>();
+        for (; i >= 0; i--) {
+            String l = lines[i];
+            if (l.trim().isEmpty()) continue;
+            java.util.regex.Matcher m = item.matcher(l);
+            if (m.find()) { items.add(0, m.group(1).trim()); continue; }
+            if (l.startsWith("   ") || l.trim().startsWith("-") || l.trim().startsWith("•")) continue;   // an item's continuation line
+            break;
+        }
+        if (items.size() < 2 || items.size() > 5 || i < 0) return o;
+        String head = lines[i];
+        if (!head.matches(".*(מומלץ|אפשרו|מה אפשר|מה לעשות|להמשך|הצעד|צעדים|הצעות|מה הלאה|דרכי פעולה).*")) return o;
+        for (String it : items) {
+            String x = it;
+            java.util.regex.Matcher b = java.util.regex.Pattern.compile("^\\*\\*(.+?)\\*\\*").matcher(x);
+            if (b.find()) x = b.group(1);
+            else {
+                int c = x.indexOf(':');
+                if (c > 2 && c < 45) x = x.substring(0, c);
+            }
+            x = x.replace("**", "").replace("`", "").replaceAll("[:：]\\s*$", "").trim();
+            if (x.length() > 42) { int sp = x.lastIndexOf(' ', 40); x = x.substring(0, sp > 15 ? sp : 40) + "…"; }
+            if (x.length() < 2) return new ArrayList<String>();
+            o.add(x);
+        }
+        return o;
+    }
+
     void renderAI(String text, boolean err) {
         TextView spark = tv("\u2726", 18, TXT);
         grad(spark);
         final List<String> opts = err ? new ArrayList<String>() : trailingOptions(text);
         boolean yesNo = !err && opts.isEmpty() && yesNoQuestion(text);
         if (yesNo) { opts.add("כן"); opts.add("לא"); }
+        if (!err && opts.isEmpty()) {   // the model wrote its options another way: still give buttons, keep the text as is
+            List<String> alt = orOptions(text);
+            if (alt.isEmpty()) alt = listOptions(text);
+            if (!alt.isEmpty()) { opts.addAll(alt); yesNo = true; }   // yesNo = "do not cut lines from the text"
+        }
         if (!opts.isEmpty() && !yesNo) {   // cut the option lines out of the text; they become buttons below
             String[] lines = text.split("\n");
             int keep = lines.length;
@@ -1721,6 +1782,11 @@ public class MainActivity extends Activity {
     /** The answer ends with a yes/no question ("האם תרצה שאבצע...?") and offers no buttons: give it כן / לא. */
     static boolean yesNoQuestion(String text) {
         String t = text.trim();
+        {   // "...אם תרצה, אוכל לבדוק גם את X." : an offer written as a statement is a yes/no question too
+            int c = Math.max(t.lastIndexOf('\n', t.length() - 2), t.lastIndexOf(". ", t.length() - 2));
+            String last = t.substring(c + 1).trim();
+            if (last.matches("^(אם תרצה|אם תרצי|אם תרצו|אם אתה רוצה|אם תרצה,).{0,10}(אוכל|אני יכול|אפשר|אבדוק|אנסה|אבצע).*") && !last.contains(" או ")) return true;
+        }
         if (!t.endsWith("?")) return false;
         int cut = Math.max(t.lastIndexOf('\n', t.length() - 2), Math.max(t.lastIndexOf(". ", t.length() - 2), t.lastIndexOf("? ", t.length() - 2)));
         String q = t.substring(cut + 1).trim();
