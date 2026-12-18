@@ -529,7 +529,7 @@ final class Agent {
             ui.stepDone(st, false, "נחסם: פקודה הרסנית", null);
             return;
         }
-        boolean ro = risk.equals("read_only") && Safety.readOnly(cmd);
+        boolean ro = Safety.readOnly(cmd);   // the whitelist decides, not the model's label
         if (!allow(purpose, "[Termux]\n" + cmd, false, ro ? "read_only" : risk, !ro, risk.equals("dangerous"))) {
             out.put("result", "USER_DENIED: the user refused this action. Do not retry it; continue and give the complete final answer.");
             ui.stepDone(st, false, "נדחה על ידך", null);
@@ -569,7 +569,7 @@ final class Agent {
             return;
         }
         String modelUndo = args.optString("undo_command", "").trim();
-        boolean ro = risk.equals("read_only") && Safety.readOnly(cmd);
+        boolean ro = Safety.readOnly(cmd);   // the whitelist decides, not the model's label
         int lvl = ro ? 0 : Journal.level(cmd, !modelUndo.isEmpty());
         boolean force = lvl == 3;
         String shown = cmd;

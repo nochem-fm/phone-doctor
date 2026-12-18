@@ -51,7 +51,7 @@ final class Safety {
     }
 
     static final Set<String> RO = new HashSet<String>(Arrays.asList(
-        "getprop", "cat", "ls", "df", "du", "ps", "uname", "uptime", "free", "id", "stat", "grep", "egrep",
+        "getprop", "cat", "ls", "df", "du", "read", "ps", "uname", "uptime", "free", "id", "stat", "grep", "egrep",
         "head", "tail", "wc", "sort", "uniq", "cut", "netstat", "ss", "getenforce", "lsmod", "dmesg",
         "readlink", "which", "whoami", "echo", "printf", "test", "lsof", "nproc", "vmstat", "pidof", "tr",
         "basename", "dirname", "true", "sleep", "ls", "stat", "md5sum", "sha1sum", "sha256sum",
