@@ -212,6 +212,21 @@ final class Agent {
         return sb.toString().trim();
     }
 
+    private static final java.util.regex.Pattern PROMISE = java.util.regex.Pattern.compile(
+        "(אני (מבצע|מריץ|בודק|סורק|אבדוק|אריץ|אבצע|אסרוק|אתחיל|מתחיל|אוסף|ניגש|עובר)|אבדוק|אריץ|אבצע|אסרוק|אתחיל|מתחיל ב|בודק כעת|כעת אבדוק|רגע,|רק רגע|נא להמתין|let me|i will|i'll|i am (now )?(running|checking)|running (a |the )?(check|scan))",
+        java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** A short reply that only announces work ("אני מבצע בדיקה מקיפה…") and contains no findings. */
+    static boolean isPromise(String t) {
+        if (t == null) return false;
+        String s = t.trim();
+        if (s.isEmpty() || s.length() > 400) return false;
+        if (s.contains("?") || s.contains("אם תרצ") || s.contains("אם אתה רוצה") || s.contains("רוצה ש")) return false;   // an offer or a question, not a promise
+        if (s.contains("[") || s.contains("\n-") || s.contains("\n•") || s.contains("\n1.")) return false;   // options or a list of findings
+        if (s.matches("(?s).*\\d+\\s*(%|mb|gb|מ\"ב|ג\"ב|mah|°).*")) return false;                         // reports a measured value
+        return PROMISE.matcher(s).find();
+    }
+
     private static boolean endsWithQuestion(String t) {
         String tail = t.length() > 250 ? t.substring(t.length() - 250) : t;
         return tail.contains("?");
@@ -276,6 +291,7 @@ final class Agent {
             whyFirst = isWhyQuestion(userText);
             denyNote = null;
             boolean nudged = false;
+            int promises = 0;
             for (int i = 0; i < 60; i++) {
                 if (stop) { repair(); ui.reply("עצרתי לפי בקשתך."); return; }
                 maybeSummarize();
@@ -313,6 +329,22 @@ final class Agent {
                     String t = text.toString().trim();
                     // A real request answered without investigating, or bounced back to the user as a question:
                     // send the model back to work once (costs one request, saves a useless round with the user).
+                    // Only announced the work ("אני מבצע בדיקה…") and stopped without calling any tool: send it back, up to 3 times,
+                    // the second time on another model (lite models do this). Applies to any user text, also a bare "?" after such a reply.
+                    if (promises < 3 && isPromise(t)) {
+                        promises++;
+                        if (promises >= 2 && !lastModel.isEmpty() && hasOtherModel(lastModel)) {
+                            COOL.put(lastModel, System.currentTimeMillis() + 5 * 60000L);
+                            ui.status("המודל " + lastModel + " רק הודיע שהוא בודק, עובר למודל אחר…");
+                        } else ui.status("הסוכן רק הודיע שהוא בודק, מחזיר אותו לעבודה…");
+                        contents.put(msg("user", "[AUTOMATIC CHECK BY THE APP, not the user] You only ANNOUNCED that you are checking, "
+                            + "but you called no tool, so nothing was checked and the user sees an empty promise. "
+                            + "Do not describe what you are going to do: call the tools NOW in this reply (function calls), "
+                            + "and after the results give the full answer in Hebrew."));
+                        nudged = true;
+                        continue;
+                    }
+                    if (isPromise(t)) t = t + "\n\n(המודל לא ביצע את הבדיקה בפועל. נסה שוב, או בחר מודל אחר בהגדרות.)";
                     if (!nudged && lazy(t, toolsUsed, userText)) {
                         nudged = true;
                         ui.status("הסוכן עונה בלי לבדוק, מחזיר אותו לעבודה…");

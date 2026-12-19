@@ -1611,6 +1611,25 @@ public class MainActivity extends Activity {
         l.topMargin = dp(12);
         l.bottomMargin = dp(12);
         chat.addView(t, l);
+        final String msg = text;
+        t.setOnLongClickListener(new View.OnLongClickListener() {   // long press on your own message: copy it, or put it back in the box to edit
+            public boolean onLongClick(View v) {
+                new AlertDialog.Builder(MainActivity.this, dlg())
+                    .setItems(new String[]{"העתק", "ערוך ושלח שוב"}, new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int w) {
+                            if (w == 0) {
+                                ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("message", msg));
+                                toast("ההודעה הועתקה");
+                            } else if (input != null) {
+                                input.setText(msg);
+                                input.setSelection(input.getText().length());
+                                input.requestFocus();
+                            }
+                        }
+                    }).show();
+                return true;
+            }
+        });
         scrollDown();
     }
 
