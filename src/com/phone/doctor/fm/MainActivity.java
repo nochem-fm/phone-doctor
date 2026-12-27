@@ -68,7 +68,7 @@ public class MainActivity extends Activity {
     boolean light;
     static final int SEND = 0xFFD96570; // same red as the title gradient
     static final int M = -1, W = -2;
-    static final String DEF_MODEL = "gemini-2.5-flash";
+    static final String DEF_MODEL = Models.DEF;
 
     SharedPreferences prefs;
     Store store;
@@ -220,6 +220,9 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         Core.ui = this;
+        Live.ownFront(true);
+        BtClient.warmUp();
+        if (screen.equals("settings")) showSettings();   // coming back from Android's settings: show the new state
         if (Core.pending != null) showPending();
         if (onSetup) {
             refreshRows();
@@ -303,6 +306,7 @@ public class MainActivity extends Activity {
         super.onPause();
         if (voice != null) voice.cancel();
         resumed = false;
+        Live.ownFront(false);
         if (!Core.running) Core.saveChat();
     }
 
@@ -320,6 +324,12 @@ public class MainActivity extends Activity {
         if (req == Projection.REQ) {
             if (code != RESULT_OK) toast("בלי האישור הסוכן לא יכול לצלם את המסך");
             Projection.onResult(this, code, data);
+        }
+        if (req == REQ_FILE && code == RESULT_OK && data != null) {
+            List<android.net.Uri> l = new ArrayList<android.net.Uri>();
+            if (data.getClipData() != null) for (int i = 0; i < data.getClipData().getItemCount(); i++) l.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) l.add(data.getData());
+            attachUris(l);
         }
     }
 
@@ -1416,10 +1426,16 @@ public class MainActivity extends Activity {
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setPadding(dp(12), dp(4), dp(12), dp(12));
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        attachBar = new LinearLayout(this);
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(attachBar);
+        wrap.addView(hs, new LinearLayout.LayoutParams(M, W));
         LinearLayout pill = new LinearLayout(this);
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setBackground(rr(SURF, 28));
-        pill.setPadding(dp(20), dp(6), dp(8), dp(6));
+        pill.setPadding(dp(8), dp(6), dp(8), dp(6));
         click(pill, new Runnable() { public void run() { input.requestFocus(); showIme(input); } });
         input = new EditText(this);
         input.setBackground(null);
@@ -1439,6 +1455,7 @@ public class MainActivity extends Activity {
             public void run() {
                 if (Core.running) { Core.stopRun(); toast("עוצר…"); return; }   // busy = always stop
                 String t = input.getText().toString().trim();
+                if (t.isEmpty() && !Core.files.isEmpty()) t = Core.files.size() == 1 ? "בדוק את הקובץ המצורף" : "בדוק את הקבצים המצורפים";
                 if (!t.isEmpty()) {
                     stopDictation();
                     input.setText("");
@@ -1469,6 +1486,12 @@ public class MainActivity extends Activity {
             public void onTextChanged(CharSequence a, int b, int c, int d) { updateQueueBtn(); }
             public void afterTextChanged(Editable e) { }
         });
+        Glyph add = new Glyph(this, Glyph.PLUS, TXT, dp(40));   // first in RTL = the right side of the box
+        add.setContentDescription("הוספת קובץ או מסך");
+        click(add, new Runnable() { public void run() { attachMenu(); } });
+        LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(dp(40), dp(40));
+        al.setMarginEnd(dp(4));
+        pill.addView(add, al);
         pill.addView(input, lp(0, W, 1f));
         micBtn = new Glyph(this, Glyph.MIC, TXT, dp(40));
         click(micBtn, new Runnable() { public void run() { onMic(); } });
@@ -1484,6 +1507,7 @@ public class MainActivity extends Activity {
         col.addView(wrap);
         show(col);
         input.setText(draft);
+        refreshAttach();
 
         liveHead = null;
         liveBody = null;
@@ -1521,6 +1545,7 @@ public class MainActivity extends Activity {
         if (greeting != null) greeting.setVisibility(View.GONE);
         renderEntry(e, true);
         if (e.optString("k").equals("u")) {
+            refreshAttach();
             sendBtn.setText(safeGlyphs("\u25A0"));
             keepScreen(true);
         }
@@ -2399,6 +2424,122 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    // ---- the "+" next to the text box
+
+    static final int REQ_FILE = 52;
+    LinearLayout attachBar;
+
+    void attachMenu() {
+        final boolean live = Live.on;
+        new AlertDialog.Builder(this, dlg()).setItems(new String[]{"קובץ", "תמונה", live ? "סיום מצב לייב" : "מסך בלייב"}, new DialogInterface.OnClickListener() {
+            public void onClick(DialogInterface d, int w) {
+                if (w == 2) { if (live) { Live.stop(); toast("מצב הלייב נסגר"); } else startLive(); }
+                else pickFile(w == 1 ? "image/*" : "*/*");
+            }
+        }).show();
+    }
+
+    void pickFile(String type) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try { startActivityForResult(i, REQ_FILE); }
+        catch (Exception e) {   // no system file picker on this device: any app that can hand over a file
+            try { startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), "בחר קובץ"), REQ_FILE); }
+            catch (Exception e2) { toast("אין במכשיר אפליקציה לבחירת קבצים"); }
+        }
+    }
+
+    void attachUris(final List<android.net.Uri> l) {
+        toast(l.size() == 1 ? "מצרף את הקובץ…" : "מצרף " + l.size() + " קבצים…");
+        new Thread(new Runnable() {
+            public void run() {
+                for (final android.net.Uri u : l) {
+                    try {
+                        final Attach.Item it = Attach.load(getApplicationContext(), u);
+                        Core.H.post(new Runnable() { public void run() { Core.files.add(it); if (Core.ui != null) Core.ui.refreshAttach(); } });
+                    } catch (final Throwable t) {
+                        Core.H.post(new Runnable() { public void run() { toast("הקובץ לא צורף: " + (t.getMessage() == null ? t : t.getMessage())); } });
+                    }
+                }
+            }
+        }, "pd-attach").start();
+    }
+
+    void refreshAttach() {
+        if (attachBar == null) return;
+        attachBar.removeAllViews();
+        for (final Attach.Item f : new ArrayList<Attach.Item>(Core.files)) {
+            LinearLayout c = new LinearLayout(this);
+            c.setGravity(Gravity.CENTER_VERTICAL);
+            c.setBackground(rr(SURF2, 14));
+            c.setPadding(dp(8), dp(4), dp(4), dp(4));
+            if (f.thumb != null) {
+                View th = thumb(f.thumb);
+                if (th instanceof ImageView) c.addView(th, new LinearLayout.LayoutParams(dp(36), dp(36)));
+            }
+            TextView n = tv(f.name, 13, TXT);
+            n.setSingleLine(true);
+            n.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            n.setMaxWidth(dp(170));
+            n.setPadding(dp(6), 0, dp(4), 0);
+            c.addView(n);
+            TextView x = tv("\u2715", 15, ACC);
+            x.setPadding(dp(8), dp(8), dp(8), dp(8));
+            x.setContentDescription("הסר את " + f.name);
+            click(x, new Runnable() { public void run() { Core.files.remove(f); new java.io.File(f.path).delete(); refreshAttach(); } });
+            c.addView(x);
+            LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(W, W);
+            l.setMarginEnd(dp(6));
+            l.bottomMargin = dp(6);
+            attachBar.addView(c, l);
+        }
+    }
+
+    // ---- live screen
+
+    void startLive() {
+        if (ScreenService.inst != null) { goLive(); return; }
+        if (!ScreenService.enabledInSettings(this) && !canWriteSecure()) { askAccess(); return; }
+        if (!ScreenService.enabledInSettings(this)) enableAccessibility();
+        toast("מתחבר לשירות הנגישות…");
+        new Thread(new Runnable() {
+            public void run() {
+                final ScreenService s = ScreenService.ensure(getApplicationContext(), rootOk);
+                runOnUiThread(new Runnable() { public void run() { if (s != null) goLive(); else askAccess(); } });
+            }
+        }).start();
+    }
+
+    void goLive() {
+        if (Projection.supported() && !rootOk && !Projection.ready()) {   // Android 5-10: pictures need the system's consent, once
+            new Thread(new Runnable() {
+                public void run() {
+                    try { Projection.request(); } catch (InterruptedException ignored) { }
+                    runOnUiThread(new Runnable() { public void run() { liveNow(); } });
+                }
+            }).start();
+        } else liveNow();
+    }
+
+    void liveNow() {
+        ScreenService s = ScreenService.inst;
+        if (s == null) { askAccess(); return; }
+        Live.start(s);
+        if (!Live.on) return;
+        toast("עבור לאפליקציה שתרצה ושאל מהסרגל הצף");
+        moveTaskToBack(true);
+    }
+
+    /** Explains the exact step: switch it on, or off and on when Android shows it as on but never connected it. */
+    void askAccess() {
+        boolean stuck = ScreenService.enabledInSettings(this);
+        new AlertDialog.Builder(this, dlg()).setTitle("גישה למסך")
+            .setMessage(stuck ? "השירות מסומן כפעיל, אבל אנדרואיד לא חיבר אותו לאפליקציה (קורה אחרי עדכון). כבה את Phone Doctor ברשימת הנגישות והדלק אותו שוב."
+                : "כדי לראות את המסך צריך להפעיל את Phone Doctor ברשימת שירותי הנגישות.\n\nאם האפשרות אפורה: מידע על האפליקציה > \u22EE > אפשר הגדרות מוגבלות.")
+            .setPositiveButton("פתח נגישות", new DialogInterface.OnClickListener() {
+                public void onClick(DialogInterface d, int w) { try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (Exception e) { toast("המסך הזה לא קיים במכשיר"); } }
+            }).setNegativeButton("ביטול", null).show();
+    }
+
     void onSend(final String t) {
         if (t.isEmpty()) return;
         if (prefs.getString("key", "").isEmpty() && !Providers.anyKey()) {
@@ -2441,9 +2582,12 @@ public class MainActivity extends Activity {
                     StringBuilder sb = new StringBuilder();
                     for (String s : m) sb.append(s).append('\n');
                     SharedPreferences.Editor ed = prefs.edit().putString("models", sb.toString().trim());
-                    if (!prefs.contains("fbmodels")) {   // default: flash-lite first, then every other model as backup
+                    if (!prefs.contains("fbmodels")) {   // default: the recommended ones first, then every other model as backup
                         String all = sb.toString().trim();
-                        ed.putString("fbmodels", (m.contains("gemini-2.5-flash-lite") ? "gemini-2.5-flash-lite\n" : "") + all.replace("gemini-2.5-flash-lite\n", "").replace("\ngemini-2.5-flash-lite", ""));
+                        StringBuilder fb = new StringBuilder();
+                        for (String x : Models.DEF_FB.trim().split("\n")) if (m.contains(x)) fb.append(x).append('\n');
+                        for (String x : all.split("\n")) if (!Models.DEF_FB.contains(x + "\n")) fb.append(x).append('\n');
+                        ed.putString("fbmodels", fb.toString().trim());
                     }
                     ed.apply();
                     runOnUiThread(new Runnable() { public void run() { cb.got(m); } });
@@ -2664,6 +2808,11 @@ public class MainActivity extends Activity {
             }
         }), bl);
 
+        // --- internet through a paired phone / PC
+        c = card(list, "אינטרנט");
+        c.addView(row("אינטרנט דרך מכשיר אחר", BtClient.summary(prefs), new Runnable() { public void run() { startActivity(new Intent(MainActivity.this, BtActivity.class)); } }));
+        c.addView(note("למכשיר בלי אינטרנט: משתמש בחיבור של טלפון או מחשב בבלוטוס."));
+
         // --- Termux
         c = card(list, "Termux (כלי לינוקס)");
         c.addView(termuxBlock());
@@ -2701,14 +2850,27 @@ public class MainActivity extends Activity {
 
         // --- screen access without root
         c = card(list, "גישה למסך בלי root");
-        c.addView(row("שירות נגישות (צילום וקריאת מסך)", isAccessOn() ? "פעיל" : "כבוי", new Runnable() {
+        c.addView(row("שירות נגישות (צילום וקריאת מסך)", ScreenService.inst != null ? "פעיל" : isAccessOn() ? "מסומן, לא מחובר" : "כבוי", new Runnable() {
             public void run() {
-                if (isAccessOn()) { toast("כבר פעיל"); return; }
-                if (canWriteSecure()) { enableAccessibility(); toast("מפעיל…"); showSettings(); return; }
-                toast("הפעל את Phone Doctor ברשימה. אם האפשרות אפורה: מידע על האפליקציה > ⋮ > אפשר הגדרות מוגבלות");
-                try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (Exception ignored) { }
+                if (ScreenService.inst != null) { toast("כבר פעיל"); return; }
+                if (!isAccessOn() && canWriteSecure()) { enableAccessibility(); toast("מפעיל…"); showSettings(); return; }
+                if (isAccessOn() && (canWriteSecure() || rootOk)) {
+                    toast("מחבר מחדש…");
+                    new Thread(new Runnable() {
+                        public void run() {
+                            final boolean ok = ScreenService.ensure(getApplicationContext(), rootOk) != null;
+                            runOnUiThread(new Runnable() { public void run() { if (ok) { toast("השירות מחובר"); if (screen.equals("settings")) showSettings(); } else askAccess(); } });
+                        }
+                    }).start();
+                    return;
+                }
+                askAccess();
             }
         }));
+        c.addView(row("מסך בלייב", Live.on ? "פעיל" : "הפעל", new Runnable() {
+            public void run() { if (Live.on) { Live.stop(); showSettings(); } else startLive(); }
+        }));
+        c.addView(note("סרגל צף מעל כל האפליקציות: שואלים ממנו על המסך שפתוח, והתשובה מופיעה עליו. המסך נשלח ל-AI רק כששואלים."));
         c.addView(row("עוזר דיגיטלי (לחיצה ארוכה על Home)", !assistSupported() ? "לא נתמך" : isAssistant() ? "פעיל" : "כבוי", new Runnable() {
             public void run() {
                 if (!assistSupported()) { toast("עוזר דיגיטלי נתמך מאנדרואיד 6 ומעלה"); return; }

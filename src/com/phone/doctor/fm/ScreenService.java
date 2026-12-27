@@ -28,20 +28,86 @@ import java.util.concurrent.TimeUnit;
 /** Screen access without root: screenshots, reading the UI tree, taps/swipes/global actions. */
 public class ScreenService extends AccessibilityService {
     static volatile ScreenService inst;
+    static final String OWN = "[OUR OWN CHAT IS ON THE SCREEN]", NONE = "(אין חלון פעיל או שהמסך מוגן)";
+
+    /** Switched on in Android's settings. This alone does not mean Android really connected the service to us. */
+    static boolean enabledInSettings(android.content.Context c) {
+        String v = android.provider.Settings.Secure.getString(c.getContentResolver(), "enabled_accessibility_services");
+        return v != null && v.contains(c.getPackageName() + "/");
+    }
+
+    /**
+     * The connected service, or null. When it is switched on but not connected (Android does that after an update or a crash
+     * of the app) it waits a moment, and with root / WRITE_SECURE_SETTINGS switches it off and on, which is what the user would do.
+     * Never switches on a service the user left off. Not for the main thread.
+     */
+    static ScreenService ensure(android.content.Context c, boolean root) {
+        if (inst != null || !enabledInSettings(c)) return inst;
+        waitInst(1500);
+        if (inst != null) return inst;
+        String key = "enabled_accessibility_services", cur = android.provider.Settings.Secure.getString(c.getContentResolver(), key);
+        StringBuilder rest = new StringBuilder();
+        for (String x : cur.split(":")) if (!x.isEmpty() && !x.startsWith(c.getPackageName() + "/")) rest.append(rest.length() > 0 ? ":" : "").append(x);
+        String me = c.getPackageName() + "/" + ScreenService.class.getName();
+        String all = rest.length() > 0 ? rest + ":" + me : me;
+        boolean own = c.checkCallingOrSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (!own && !root) return null;
+        try {
+            put(c, own, key, rest.toString());
+            Thread.sleep(700);
+        } catch (Exception ignored) {
+        } finally {
+            put(c, own, key, all);
+            put(c, own, "accessibility_enabled", "1");
+        }
+        waitInst(5000);
+        return inst;
+    }
+
+    private static void put(android.content.Context c, boolean own, String k, String v) {
+        try {
+            if (own) android.provider.Settings.Secure.putString(c.getContentResolver(), k, v);
+            else Shell.run("settings put secure " + k + " '" + v.replace("'", "") + "'", true, 10);
+        } catch (Exception ignored) { }
+    }
+
+    private static void waitInst(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (inst == null && System.currentTimeMillis() < end) try { Thread.sleep(100); } catch (InterruptedException e) { return; }
+    }
+
+    /** Live mode also needs to know about changes inside a window; otherwise those events stay off to save battery. */
+    void liveEvents(boolean on) {
+        try {
+            android.accessibilityservice.AccessibilityServiceInfo i = getServiceInfo();
+            i.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                | (on ? AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED | AccessibilityEvent.TYPE_VIEW_SCROLLED : 0);
+            setServiceInfo(i);
+        } catch (Exception ignored) { }
+    }
 
     @Override
     protected void onServiceConnected() {
+        Core.init(this);
         inst = this;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (inst == this) inst = null;
+        Live.onServiceGone();
+        super.onDestroy();
     }
 
     @Override
     public boolean onUnbind(Intent i) {
         inst = null;
+        Live.onServiceGone();
         return super.onUnbind(i);
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent e) { }
+    public void onAccessibilityEvent(AccessibilityEvent e) { Live.onEvent(e); }
 
     @Override
     public void onInterrupt() { }
@@ -86,10 +152,23 @@ public class ScreenService extends AccessibilityService {
 
     // ------------------------------------------------------------ reading the screen
 
+    /** The window the user looks at. Our own floating bar or chat never hides another app that is visible. */
+    private AccessibilityNodeInfo top() {
+        AccessibilityNodeInfo r = getRootInActiveWindow();
+        if (r != null && !getPackageName().contentEquals(r.getPackageName() == null ? "" : r.getPackageName())) return r;
+        if (Build.VERSION.SDK_INT >= 21) {
+            AccessibilityNodeInfo other = TopWindow.other(this);
+            if (other != null) return other;
+        }
+        return r;
+    }
+
     String dump() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null) return "(אין חלון פעיל או שהמסך מוגן)";
+        AccessibilityNodeInfo root = top();
+        if (root == null) return NONE;
         StringBuilder sb = new StringBuilder();
+        if (getPackageName().contentEquals(root.getPackageName() == null ? "" : root.getPackageName()))
+            sb.append(OWN).append(" This is Phone Doctor itself, not what the user asked about.\n");
         sb.append("package=").append(root.getPackageName()).append("\n");
         walk(root, 0, sb);
         return sb.length() > 9000 ? sb.substring(0, 9000) + "\n...[truncated]" : sb.toString();
@@ -104,6 +183,7 @@ public class ScreenService extends AccessibilityService {
     private void walk(AccessibilityNodeInfo n, int depth, StringBuilder sb) {
         if (n == null || sb.length() > 9000 || depth > 25) return;
         CharSequence t = n.getText(), d = n.getContentDescription();
+        if (n.isPassword() && t != null && t.length() > 0) t = "(password hidden)";
         boolean interesting = (t != null && t.length() > 0) || (d != null && d.length() > 0) || n.isClickable() || n.isCheckable() || n.isEditable();
         if (interesting && n.isVisibleToUser()) {
             Rect r = new Rect();
@@ -170,7 +250,7 @@ public class ScreenService extends AccessibilityService {
     }
 
     private boolean nodeGesture(int x1, int y1, int x2, int y2, long ms) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = top();
         if (root == null) return false;
         if (x1 == x2 && y1 == y2) {
             int a = ms >= 500 ? AccessibilityNodeInfo.ACTION_LONG_CLICK : AccessibilityNodeInfo.ACTION_CLICK;
@@ -188,7 +268,7 @@ public class ScreenService extends AccessibilityService {
     private boolean clickAny(String[] labels, long waitMs) throws InterruptedException {
         long end = System.currentTimeMillis() + waitMs;
         while (System.currentTimeMillis() < end) {
-            AccessibilityNodeInfo root = getRootInActiveWindow();
+            AccessibilityNodeInfo root = top();
             if (root != null) {
                 for (String l : labels) {
                     List<AccessibilityNodeInfo> f = root.findAccessibilityNodeInfosByText(l);
@@ -258,7 +338,7 @@ public class ScreenService extends AccessibilityService {
     }
 
     private String clickText(String text) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = top();
         if (root == null) return "FAILED: אין חלון פעיל";
         List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
         if (found == null || found.isEmpty()) return "FAILED: לא נמצא אלמנט עם הטקסט \"" + text + "\"";
@@ -271,7 +351,7 @@ public class ScreenService extends AccessibilityService {
     }
 
     private String typeText(String text) {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = top();
         AccessibilityNodeInfo f = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (f == null) return "FAILED: אין שדה טקסט במוקד";
         if (Build.VERSION.SDK_INT < 21) { // no ACTION_SET_TEXT: paste through the clipboard

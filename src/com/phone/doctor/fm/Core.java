@@ -53,6 +53,7 @@ final class Core {
         if (System.currentTimeMillis() - assistAt > 15 * 60000L) { clearAssist(); return false; }
         return true;
     }
+    static final List<Attach.Item> files = new ArrayList<Attach.Item>();   // chosen with "+", go with the next message
     static final Handler H = new Handler(Looper.getMainLooper());
 
     static final class Pending {
@@ -117,7 +118,7 @@ final class Core {
     static void send(String text) {
         SharedPreferences p = prefs();
         ensureAgent();
-        if (!hasAssist()) {
+        if (!hasAssist() && files.isEmpty()) {
             String local = null;
             // never answer locally when the agent just asked the user something: the message is a reply, not a new question
             String lr = lastReply == null ? "" : lastReply.trim();
@@ -138,13 +139,13 @@ final class Core {
         boolean free = p.getBoolean("free", true);
         agent.rootOk = p.getBoolean("root", false);
         agent.key = p.getString("key", "");
-        agent.model = p.getString("model", "gemini-2.5-flash");
+        agent.model = p.getString("model", Models.DEF);
         agent.retry = free;
         agent.rpm = free ? p.getInt("rpm", 5) : 0;
         agent.fallbackOn = p.getBoolean("fb", true);
         List<String> fb = new ArrayList<String>();
         // default (never edited): every model the key can use is a backup
-        String fbs = p.contains("fbmodels") ? p.getString("fbmodels", "") : "gemini-2.5-flash-lite\n" + p.getString("models", "");
+        String fbs = p.contains("fbmodels") ? p.getString("fbmodels", "") : Models.DEF_FB + p.getString("models", "");
         for (String s : fbs.split("\n")) if (!s.trim().isEmpty()) fb.add(s.trim());
         agent.fallbacks = fb;
         agent.auto = p.getBoolean("auto", false);
@@ -162,6 +163,11 @@ final class Core {
             shown += assistB64 != null ? "\n\uD83D\uDCCE צילום מסך מצורף" : "\n\uD83D\uDCCE טקסט המסך מצורף";
             clearAssist();
         }
+        for (Attach.Item f : files) {
+            agent.attachParts(f.parts);
+            shown += "\n\uD83D\uDCCE " + f.name;
+        }
+        files.clear();
         if (curId == null) curId = String.valueOf(System.currentTimeMillis());
         steps = new JSONArray();
         add(entry("u", shown));
@@ -195,12 +201,13 @@ final class Core {
             ErrorLog.add("shown", a.lastModelName(), 0, "user saw: " + Agent.hebrew(fe) + "\ncause: " + fe);
             try { e.put("q", q); } catch (Exception ignored) { }
             add(e);
+            Live.onAnswer(e.optString("t"), true);
         }
         status = a.actions > 0 ? "בוצעו " + a.actions + " פעולות" : "";
         saveChat();
         try { app.stopService(new Intent(app, AgentService.class)); } catch (Exception ignored) { }
         if (ui != null) ui.onFinished();
-        else {
+        else if (!Live.on) {
             String txt = fe != null ? Agent.hebrew(fe) : lastReply;
             AgentService.alert(app, 2, "Phone Doctor סיים", txt.length() > 300 ? txt.substring(0, 300) + "…" : txt);
         }
@@ -236,6 +243,7 @@ final class Core {
             H.post(new Runnable() {
                 public void run() {
                     status = s;
+                    Live.onStatus(s);
                     if (ui != null) ui.onStatus();
                     AgentService.update(app, s);
                 }
@@ -247,6 +255,7 @@ final class Core {
                 public void run() {
                     lastReply = t;
                     add(entry("a", t));
+                    Live.onAnswer(t, false);
                 }
             });
         }

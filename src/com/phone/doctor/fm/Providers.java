@@ -198,7 +198,7 @@ final class Providers {
                     blocks.put(new JSONObject().put("type", "tool_result").put("tool_use_id", tid).put("content", String.valueOf(fr.opt("response"))));
                 } else if (pt.has("inlineData")) {
                     JSONObject d = pt.getJSONObject("inlineData");
-                    JSONObject img = new JSONObject().put("type", "image").put("source", new JSONObject().put("type", "base64")
+                    JSONObject img = new JSONObject().put("type", "application/pdf".equals(d.optString("mimeType")) ? "document" : "image").put("source", new JSONObject().put("type", "base64")
                         .put("media_type", d.optString("mimeType", "image/jpeg")).put("data", d.optString("data")));
                     if (asst) continue;
                     tail.put(img);
@@ -303,6 +303,7 @@ final class Providers {
                     toolMsgs.add(new JSONObject().put("role", "tool").put("tool_call_id", tid).put("content", String.valueOf(fr.opt("response"))));
                 } else if (pt.has("inlineData") && !asst) {
                     JSONObject d = pt.getJSONObject("inlineData");
+                    if (!d.optString("mimeType").startsWith("image/")) { text.append("\n[this model cannot read the attached PDF directly: use inspect_files or run_command with its path]"); continue; }
                     images.put(new JSONObject().put("type", "image_url").put("image_url", new JSONObject().put("url", "data:" + d.optString("mimeType", "image/jpeg") + ";base64," + d.optString("data"))));
                 }
             }

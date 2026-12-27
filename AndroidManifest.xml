@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.phone.doctor.fm"
-    android:versionCode="73"
-    android:versionName="7.3">
+    android:versionCode="80"
+    android:versionName="8.0">
 
     <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />
 
@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -67,6 +69,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- internet through a paired device: opened from the settings only, so there is one launcher icon -->
+        <activity
+            android:name=".BtActivity"
+            android:exported="false"
+            android:label="אינטרנט דרך מכשיר אחר"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize" />
+        <service android:name=".BtGatewayService" android:exported="false" />
 
         <!-- Android 10: screen capture consent needs a media-projection foreground service -->
         <service android:name=".ProjectionService" android:exported="false" android:foregroundServiceType="mediaProjection" />

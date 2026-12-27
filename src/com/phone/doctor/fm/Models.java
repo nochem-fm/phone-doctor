@@ -11,6 +11,24 @@ import java.util.List;
 
 /** Lists the models this API key can use, so the user never has to type a model name. */
 final class Models {
+    /** Defaults for a new install. Google answers 404 for the 2.5 models to newly created keys. */
+    static final String DEF = "gemini-3.8-flash";
+    static final String DEF_FB = "gemini-3.6-flash\ngemini-3.5-flash-lite\ngemini-3.1-flash-lite\n";
+
+    /** When every chosen model was removed: the flash models this key can really use, newest first. */
+    static List<String> replacements(String key) throws Exception {
+        List<String> l = new ArrayList<String>();
+        for (String m : fetch(key)) if (m.matches("gemini-\\d+(\\.\\d+)?-flash(-lite)?(-preview)?")) l.add(m);
+        Collections.sort(l, new java.util.Comparator<String>() {
+            public int compare(String a, String b) { return Double.compare(rank(b), rank(a)); }
+        });
+        return l.size() > 5 ? new ArrayList<String>(l.subList(0, 5)) : l;
+    }
+
+    private static double rank(String m) {
+        return Double.parseDouble(m.split("-")[1]) - (m.contains("preview") ? 100 : 0) - (m.contains("lite") ? 0.05 : 0);
+    }
+
     static List<String> fetch(String key) throws Exception {
         HttpURLConnection c = Net.open("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000");
         c.setConnectTimeout(15000);

@@ -722,7 +722,7 @@ final class FileTools {
         return sb.toString();
     }
 
-    private static String mb(long b) {
+    static String mb(long b) {
         return b >= 1L << 30 ? String.format(Locale.US, "%.1f GB", b / 1073741824.0) : String.format(Locale.US, "%.1f MB", b / 1048576.0);
     }
 

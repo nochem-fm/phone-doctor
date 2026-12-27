@@ -69,7 +69,7 @@ final class Agent {
     final UI ui;
     boolean rootOk;
     String key = "";
-    String model = "gemini-2.5-flash";
+    String model = Models.DEF;
     volatile boolean stop;
     private volatile HttpURLConnection cur;
     private static volatile HttpURLConnection curExt;   // a request to another AI provider (Providers.call)
@@ -266,6 +266,9 @@ final class Agent {
         catch (Exception ignored) { }
     }
 
+    /** Files the user attached (see Attach): descriptions, images, PDFs, texts. */
+    void attachParts(List<JSONObject> l) { attach.addAll(l); }
+
     void attachText(String t) {
         try { attach.add(new JSONObject().put("text", t)); } catch (Exception ignored) { }
     }
@@ -275,6 +278,8 @@ final class Agent {
     void send(String userText) throws Exception {
         closeDangling();
         int mark = contents.length();
+        discovered.clear();
+        ScreenService.ensure(ctx, rootOk);   // switched on but not connected: reconnect before telling the model what it can do
         try {
             JSONObject um = msg("user", userText);
             JSONArray up = um.getJSONArray("parts");
@@ -282,6 +287,7 @@ final class Agent {
                 ui.status("סריקה מהירה מקומית…");
                 try { up.put(new JSONObject().put("text", LocalAnswers.quickScan(ctx, rootOk))); } catch (Exception ignored) { }
             }
+            boolean brought = !attach.isEmpty();   // a screen or a file came with the question: answering from it alone is fine
             for (JSONObject a : attach) up.put(a);
             attach.clear();
             contents.put(um);
@@ -290,7 +296,7 @@ final class Agent {
             questionsThisTurn = 0;
             whyFirst = isWhyQuestion(userText);
             denyNote = null;
-            boolean nudged = false;
+            boolean nudged = brought;
             int promises = 0;
             for (int i = 0; i < 60; i++) {
                 if (stop) { repair(); ui.reply("עצרתי לפי בקשתך."); return; }
@@ -409,6 +415,8 @@ final class Agent {
                 case "inspect_system": inspectSystem(args, out); break;
                 case "take_screenshot": screenshot(args, out); break;
                 case "read_screen": readScreen(args, out); break;
+                case "watch_screen": watchScreen(args, out); break;
+                case "view_file": viewFile(args, out); break;
                 case "screen_action": screenAction(args, out); break;
                 case "open_app": openApp(args, out); break;
                 case "admin_action": adminAction(args, out); break;
@@ -895,7 +903,12 @@ final class Agent {
             if (bm != null) how = "root"; else err += " | screencap: " + r.out;
         }
         if (bm == null) {
-            out.put("error", "No screen access: " + err + " Tell the user to enable the Phone Doctor accessibility service (Settings) or grant root.");
+            if (s != null) {   // reading still works (Android 5-10 without root, or a protected window)
+                out.put("error", "Could not take a picture: " + err + " BUT the screen can be read as text; here it is:\n" + s.dump());
+                ui.stepDone(st, false, "אי אפשר לצלם, קראתי את המסך כטקסט. " + err, null);
+                return;
+            }
+            out.put("error", "No screen access: " + err + " " + screenHelp());
             ui.stepDone(st, false, "אין גישה למסך. " + err, null);
             return;
         }
@@ -972,17 +985,133 @@ final class Agent {
     }
 
     private void readScreen(JSONObject args, JSONObject out) throws Exception {
-        int st = ui.step("screen", args.optString("purpose", "קורא את המסך"), "read_screen");
+        String pkg = args.optString("package", "");
+        int st = ui.step("screen", args.optString("purpose", "קורא את המסך"), "read_screen" + (pkg.isEmpty() ? "" : " " + pkg));
         ui.status("קורא את המסך");
         actions++;
-        if (ScreenService.inst == null) {
-            out.put("error", "Accessibility service is not enabled. Use take_screenshot, or ask the user to enable the Phone Doctor accessibility service.");
-            ui.stepDone(st, false, "שירות הנגישות כבוי", null);
+        ScreenService sv = ScreenService.ensure(ctx, rootOk);
+        if (sv == null && !rootOk) {
+            out.put("error", screenHelp());
+            ui.stepDone(st, false, accessState(), null);
             return;
         }
-        String d = ScreenService.inst.dump();
+        if (!pkg.isEmpty()) { launch(pkg); Thread.sleep(2200); } else leaveOurApp();   // otherwise the "current screen" is this chat
+        String d = sv != null ? sv.dump() : rootDump();
         out.put("result", d);
         ui.stepDone(st, true, d, null);
+    }
+
+    /** Without the accessibility service, root can still list what is on the screen. */
+    private static String rootDump() {
+        String x = Shell.run("uiautomator dump /dev/tty 2>/dev/null", true, 25).out;
+        StringBuilder sb = new StringBuilder();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<node [^>]*>").matcher(x);
+        String pkg = "";
+        while (m.find() && sb.length() < 9000) {
+            String n = m.group();
+            if (pkg.isEmpty()) sb.append("package=").append(pkg = attr(n, "package")).append('\n');
+            String t = n.contains("password=\"true\"") ? "(password hidden)" : attr(n, "text"), d = attr(n, "content-desc");
+            if (t.isEmpty() && d.isEmpty()) continue;
+            sb.append(attr(n, "class").replaceAll(".*\\.", "")).append(" \"").append(t).append('"');
+            if (!d.isEmpty()) sb.append(" desc=\"").append(d).append('"');
+            if (n.contains("clickable=\"true\"")) sb.append(" [clickable]");
+            sb.append(' ').append(attr(n, "bounds")).append('\n');
+        }
+        return sb.length() == 0 ? "The screen could not be read. Use take_screenshot." : sb.toString();
+    }
+
+    private static String attr(String node, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(" " + name + "=\"([^\"]*)\"").matcher(node);
+        return m.find() ? m.group(1) : "";
+    }
+
+    private String accessState() {
+        return ScreenService.enabledInSettings(ctx) ? "שירות הנגישות מסומן בהגדרות אבל אנדרואיד לא חיבר אותו. צריך לכבות ולהדליק אותו" : "שירות הנגישות כבוי";
+    }
+
+    /** What to tell the user when there is no way to the screen. */
+    private String screenHelp() {
+        return ScreenService.enabledInSettings(ctx)
+            ? "The accessibility service is switched ON in Android's settings but Android did not connect it (happens after an update of the app). Tell the user exactly this: Settings > Accessibility > Phone Doctor: switch it OFF and ON again, then ask again."
+            : "The accessibility service is off. Tell the user: Phone Doctor settings > גישה למסך > שירות נגישות, switch it on (if it is greyed out: App info > \u22EE > Allow restricted settings), then ask again.";
+    }
+
+    // ---------------------------------------------------------------- the user shows something on the screen
+
+    private void watchScreen(JSONObject a, JSONObject out) throws Exception {
+        String what = a.optString("instruction", "פתח את המסך שתרצה שאבדוק");
+        int sec = Math.max(15, Math.min(180, a.optInt("seconds", 90)));
+        int st = ui.step("screen", a.optString("purpose", "צופה במסך"), what);
+        actions++;
+        ScreenService sv = ScreenService.ensure(ctx, rootOk);
+        if (sv == null) {
+            out.put("error", screenHelp());
+            ui.stepDone(st, false, accessState(), null);
+            return;
+        }
+        if (!rootOk && Projection.supported() && !Projection.ready()) {
+            ui.status("מבקש אישור לצילום המסך (פעם אחת)…");
+            Projection.request();
+        }
+        ui.status("צופה במסך שלך. בסיום לחץ על \"סיימתי\"");
+        String pkg = a.optString("package", "");
+        if (!pkg.isEmpty()) launch(pkg); else leaveOurApp();
+        List<Live.Frame> l = Live.watch(sv, what, sec, this);
+        if (stop) throw new Stopped();
+        if (!Live.on) Core.bringFront();
+        if (l.isEmpty()) {
+            out.put("error", "Nothing was captured: the user did not leave this chat, or the screens are protected.");
+            ui.stepDone(st, false, "לא נקלט מסך", null);
+            return;
+        }
+        StringBuilder sb = new StringBuilder("Screens the user went through, oldest first; 'last' is the one on screen when they pressed done:\n");
+        String img = null;
+        int pics = 0;
+        for (int i = 0; i < l.size(); i++) {
+            Live.Frame f = l.get(i);
+            boolean lastOne = i == l.size() - 1;
+            sb.append("=== ").append(f.time);
+            if (f.b64 != null && i >= l.size() - 4) {
+                images.add(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg").put("data", f.b64)));
+                sb.append(" (image ").append(++pics).append(" after this response)");
+                img = f.b64;
+            }
+            sb.append('\n').append(lastOne || f.text.length() < 2500 ? f.text : f.text.substring(0, 2500) + "…").append('\n');
+        }
+        out.put("result", sb.toString());
+        ui.stepDone(st, true, "נקלטו " + l.size() + " מסכים", img == null ? null : small(img));
+    }
+
+    private static String small(String b64) {
+        try {
+            byte[] b = Base64.decode(b64, Base64.NO_WRAP);
+            return jpeg(BitmapFactory.decodeByteArray(b, 0, b.length), 480, 60);
+        } catch (Exception e) { return null; }
+    }
+
+    private void viewFile(JSONObject a, JSONObject out) throws Exception {
+        String path = a.getString("path");
+        int st = ui.step("cmd", a.optString("purpose", "פותח קובץ"), path);
+        actions++;
+        java.io.File f = new java.io.File(path);
+        if (!f.canRead() && rootOk) {
+            java.io.File c = new java.io.File(cacheDir, "view_" + f.getName().replaceAll("[^A-Za-z0-9._-]", "_"));
+            Shell.run("cat '" + path.replace("'", "'\\''") + "' > '" + c.getPath() + "' && chmod 666 '" + c.getPath() + "'", true, 40);
+            f = c;
+        }
+        if (!f.isFile() || !f.canRead()) {
+            out.put("error", "not found or not readable: " + path);
+            ui.stepDone(st, false, "הקובץ לא נמצא או לא נגיש", null);
+            return;
+        }
+        Attach.Item it = new Attach.Item();
+        it.name = new java.io.File(path).getName();
+        it.path = f.getPath();
+        it.size = f.length();
+        List<JSONObject> p = Attach.parts(it);
+        out.put("result", p.get(0).optString("text").replace("[FILE ATTACHED BY THE USER]", "[FILE]"));
+        images.addAll(p.subList(1, p.size()));
+        ui.stepDone(st, true, it.name + " (" + FileTools.mb(it.size) + ")", it.thumb);
     }
 
     private void screenAction(JSONObject a, JSONObject out) throws Exception {
@@ -1509,7 +1638,9 @@ final class Agent {
         boolean acc = ScreenService.inst != null;
         int sdk = android.os.Build.VERSION.SDK_INT;
         sb.append("- root: ").append(rootOk ? "YES (use root=true for privileged commands)" : "NO").append('\n');
-        sb.append("- accessibility service: ").append(acc ? "ON (read_screen" + (sdk >= 24 ? ", taps/swipes" : "") + (sdk >= 30 ? ", screenshots" : "") + ")" : "OFF").append('\n');
+        if (BtClient.wanted()) sb.append("- internet: ONLY through a paired device. web_search, fetch_url and download_file work; network commands in the shell or Termux do NOT.\n");
+        if (Live.on) sb.append("- live mode is ON: the user reads your answer in a small floating panel over the app they are in. Answer shortly, and refer to the attached screen.\n");
+        sb.append("- accessibility service: ").append(acc ? "ON (read_screen, watch_screen" + (sdk >= 24 ? ", taps/swipes" : "") + (sdk >= 30 ? ", screenshots" : "") + ")" : ScreenService.enabledInSettings(ctx) ? "SWITCHED ON BUT NOT CONNECTED BY ANDROID (the user must switch it off and on again in Settings > Accessibility)" : "OFF").append('\n');
         String[][] perms = {{"android.permission.DUMP", "DUMP (full dumpsys)"}, {"android.permission.READ_LOGS", "READ_LOGS (logcat of other apps)"},
             {"android.permission.WRITE_SECURE_SETTINGS", "WRITE_SECURE_SETTINGS (settings put secure/global)"}, {"android.permission.PACKAGE_USAGE_STATS", "usage stats"}};
         for (String[] p : perms) {
@@ -1676,7 +1807,10 @@ final class Agent {
             + "take_screenshot / read_screen / screen_action (see and operate the screen; they work through the accessibility service even without root, or through root); "
             + "open_app (launch an app with this app's own context, use it instead of 'am start'); "
             + "admin_action (when Phone Doctor is device owner: grant/revoke an app permission, hide or suspend an app, no root needed); web_search (Google).\n"
-            + "SCREEN: before take_screenshot pass 'package' to open the target app first (otherwise you only photograph this chat). Prefer read_screen (cheap text) when text is enough; take a screenshot when you need to SEE.\n"
+            + "SCREEN: YOU CAN SEE THE SCREEN whenever the accessibility service is ON or root is available; never say you cannot. To look at an app you know, pass 'package' to take_screenshot / read_screen, which opens it first. "
+            + "When the user wants you to look at something THEY open (a screen, a message, an error, 'check what I show you', 'look at my screen'), call watch_screen: it steps out of this chat, follows the screens they open and returns text and images when they press done. Never ask them to describe or photograph it. "
+            + "Prefer read_screen (cheap text) when text is enough; take a screenshot when you need to SEE.\n"
+            + "FILES: the user can attach files with the + button next to the text box. A file they attached has a path; view_file shows an image, a PDF or a text file again from its path.\n"
             + "FIXING: pm grant <pkg> <perm>, appops set <pkg> <OP> allow, dumpsys deviceidle whitelist +<pkg>, am set-standby-bucket <pkg> active, pm enable, settings put... "
             + "Every command that changes anything must have risk=modifies (dangerous for irreversible or destructive). 'purpose' = one short Hebrew sentence. If the user denies, do not retry; explain. "
             + "UNDO: the app keeps a change journal with an undo button and backs up files/apps before deleting. For unusual commands give undo_command with the exact reversing command. Prefer reversible changes, and in the final answer tell the user they can undo from the journal (יומן שינויים) in settings or the step list.\n"
@@ -1752,8 +1886,16 @@ final class Agent {
         d.put(fn("take_screenshot", "Screenshot of the phone screen; the image is returned to you. Pass package to open an app first.",
             new String[][]{{"purpose", "string", "Short Hebrew sentence."},
                 {"package", "string", "Optional package to launch before capturing."}}, "purpose"));
-        d.put(fn("read_screen", "Text tree of the current screen with coordinates (accessibility service).",
-            new String[][]{{"purpose", "string", "Short Hebrew sentence."}}, "purpose"));
+        d.put(fn("read_screen", "Text tree of the screen with coordinates. Leaves this chat first; pass package to open an app.",
+            new String[][]{{"purpose", "string", "Short Hebrew sentence."},
+                {"package", "string", "Optional package to open before reading."}}, "purpose"));
+        d.put(fn("watch_screen", "See what the USER opens: leaves the chat, shows a small bar with your instruction and a 'done' button, follows the screens and returns their text and images. Needs the accessibility service.",
+            new String[][]{{"instruction", "string", "Short Hebrew instruction shown to the user, e.g. פתח את ההודעה שלא נשלחת. The button is already labelled סיימתי, תבדוק: do not mention a button."},
+                {"purpose", "string", "Short Hebrew sentence."},
+                {"seconds", "number", "Optional time limit, 15-180 (default 90)."},
+                {"package", "string", "Optional app to open for them."}}, "instruction", "purpose"));
+        d.put(fn("view_file", "Look at a file on the phone: an image or a PDF is shown to you, a text file is returned as text.",
+            new String[][]{{"path", "string", "Full path."}, {"purpose", "string", "Short Hebrew sentence."}}, "path", "purpose"));
         d.put(fn("screen_action", "Operate the screen: tap, long_press, swipe, back, home, recents, notifications, quick_settings, click_text, type.",
             new String[][]{{"action", "string", "tap|long_press|swipe|back|home|recents|notifications|quick_settings|click_text|type"},
                 {"purpose", "string", "Short Hebrew sentence."},
@@ -1933,7 +2075,17 @@ final class Agent {
                 if (++sw > 40) throw new QuotaException("כל המודלים עמוסים כרגע. השיחה נשמרה, נסה שוב בעוד דקה.");
                 continue;
             }
-            if (code == 404) { markUntil(m, System.currentTimeMillis() + 86400000L); continue; } // model removed/unavailable
+            if (code == 404) {   // removed, or closed to this key: not a quota problem
+                GONE.add(m);
+                Core.prefs().edit().putString("gone", android.text.TextUtils.join("\n", new ArrayList<String>(GONE))).apply();
+                markUntil(m, System.currentTimeMillis() + 86400000L);
+                ui.status("המודל " + m + " לא זמין למפתח שלך, עובר למודל אחר…");
+                if (!hasOtherModel(m) && discovered.isEmpty()) {
+                    try { for (String x : Models.replacements(key)) if (!candidates().contains(x)) discovered.add(x); } catch (Exception ignored) { }
+                }
+                attempt--;
+                continue;
+            }
             if (code == 400 && low.contains("token") && (low.contains("exceed") || low.contains("too long") || low.contains("maximum"))) {
                 // longer than this model's context window: shrink; if that is not possible, skip this model for now
                 if (compactHard()) { data = body.toString().getBytes("UTF-8"); continue; }
@@ -2000,10 +2152,15 @@ final class Agent {
     }
 
     /** Primary model, or the first backup that still works. */
+    /** Models Google answered 404 for, and working ones found in their place (this message only). */
+    private static final java.util.Set<String> GONE = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    private final List<String> discovered = new ArrayList<String>();
+
     private List<String> candidates() {
         List<String> all = new ArrayList<String>();
         all.add(clean(model));
         if (fallbackOn) for (String f : fallbacks) { f = clean(f); if (!f.isEmpty() && !all.contains(f)) all.add(f); }
+        for (String f : discovered) if (!all.contains(f)) all.add(f);
         // a model whose company has no key cannot answer: skip it (keep the list non-empty so the error is clear)
         List<String> usable = new ArrayList<String>();
         for (String m : all) {
@@ -2051,6 +2208,13 @@ final class Agent {
             }
             if (use != null) break;
             if (!anyAlive) {
+                if (GONE.isEmpty()) for (String x : Core.prefs().getString("gone", "").split("\n")) if (!x.isEmpty()) GONE.add(x);
+                if (discovered.isEmpty() && GONE.containsAll(candidates())) {   // all removed: look for models this key can use
+                    try { for (String x : Models.replacements(key)) if (!exhausted(x)) discovered.add(x); } catch (Exception ignored) { }
+                    if (!discovered.isEmpty()) continue;
+                }
+                if (GONE.containsAll(candidates())) throw new QuotaException("אף אחד מהמודלים שנבחרו לא זמין למפתח שלך: Google הסירה אותם או סגרה אותם למפתחות חדשים. "
+                    + "זו לא בעיית מכסה. בחר בהגדרות מודל חדש יותר, למשל " + Models.DEF + ".");
                 Quotas.allOut(ctx);
                 long left = Long.MAX_VALUE;
                 for (String m : candidates()) { Long t = UNTIL.get(m); if (t != null) left = Math.min(left, t - now); }
@@ -2171,6 +2335,8 @@ final class Agent {
             if (a.code >= 500) return "השרת של Gemini עמוס או לא זמין כרגע (שגיאה " + a.code + "). נסה שוב בעוד רגע.";
             return "Gemini החזיר שגיאה " + a.code + ". נסה שוב.";
         }
+        if (e instanceof java.io.IOException && BtClient.wanted() && String.valueOf(e.getMessage()).matches("(?s).*[\u05D0-\u05EA].*"))
+            return "אינטרנט דרך מכשיר אחר: " + e.getMessage();   // the relay explains exactly what is missing
         if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException)
             return "אין חיבור לאינטרנט. בדוק את החיבור ונסה שוב.";
         if (e instanceof SocketTimeoutException) return "Gemini לא ענה בזמן. נסה שוב או החלף למודל מהיר יותר.";
@@ -2348,11 +2514,14 @@ final class Agent {
         int n = 0;
         try {
             int end = upTo <= 0 ? c.length() : Math.min(upTo, c.length());
+            int keep = -1;   // what the user attached to the current question stays until it is answered
+            for (int i = c.length() - 1; i >= 0 && keep < 0; i--) if (isUserText(c.getJSONObject(i)) && !c.getJSONObject(i).toString().contains("[AUTOMATIC CHECK BY THE APP")) keep = i;
             for (int i = 0; i < end; i++) {
+                if (i == keep) continue;
                 JSONArray parts = c.getJSONObject(i).optJSONArray("parts");
                 if (parts == null) continue;
                 for (int j = 0; j < parts.length(); j++)
-                    if (parts.getJSONObject(j).has("inlineData")) { parts.put(j, new JSONObject().put("text", "[old screenshot removed to save space]")); n++; }
+                    if (parts.getJSONObject(j).has("inlineData")) { parts.put(j, new JSONObject().put("text", "[old image removed to save space; an attached file can be opened again with view_file and its path]")); n++; }
             }
         } catch (Exception ignored) { }
         return n;

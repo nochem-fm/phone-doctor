@@ -37,7 +37,13 @@ final class Net {
 
     private static SSLSocketFactory legacy;
 
+    /** The app's internet: direct, or through a paired device when a relay is set up (see PdNet). */
     static HttpURLConnection open(String url) throws Exception {
+        HttpURLConnection r = PdNet.route(url);
+        return r != null ? r : openRaw(url);
+    }
+
+    static HttpURLConnection openRaw(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         if (Build.VERSION.SDK_INT < 24 && c instanceof HttpsURLConnection) {
             try { ((HttpsURLConnection) c).setSSLSocketFactory(legacyFactory()); } catch (Exception ignored) { }
