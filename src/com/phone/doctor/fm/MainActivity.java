@@ -467,6 +467,7 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), dp(12), dp(12), dp(8));
         View back = glyph(Glyph.BACK, TXT);
+        back.setContentDescription("חזרה");
         click(back, new Runnable() { public void run() { showChat(); } });
         TextView t = tv(title, 20, TXT);
         bar.addView(back);
@@ -1378,15 +1379,20 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), dp(12), dp(8), dp(8));
         View menu = glyph(Glyph.MENU, DIM);
+        menu.setContentDescription("היסטוריית שיחות");
         click(menu, new Runnable() { public void run() { showHistory(); } });
         TextView title = tv("Phone Doctor", 20, TXT);
+        fitLine(title, getResources().getDisplayMetrics().widthPixels - dp(16 + 4 * 48 + 4));
         View plus = glyph(Glyph.PLUS, TXT);
+        plus.setContentDescription("שיחה חדשה");
         click(plus, new Runnable() { public void run() { newChat(); } });
         View gear = glyph(Glyph.GEAR, DIM);
+        gear.setContentDescription("הגדרות");
         click(gear, new Runnable() { public void run() { showSettings(); } });
         bar.addView(menu);
         bar.addView(title, lp(0, W, 1f));
         View share = glyph(Glyph.SHARE, DIM);
+        share.setContentDescription("שיתוף דוח");
         click(share, new Runnable() { public void run() { shareReport(); } });
         bar.addView(share);
         bar.addView(plus);
@@ -1401,12 +1407,14 @@ public class MainActivity extends Activity {
         fl.addView(scroll, new FrameLayout.LayoutParams(M, M));
 
         LinearLayout g = vert();
-        g.setPadding(dp(24), 0, dp(24), dp(40));
-        TextView hi = tv("שלום", 36, TXT);
+        boolean low = getResources().getConfiguration().screenHeightDp < 640;   // small phone: everything a bit tighter
+        g.setGravity(Gravity.CENTER_VERTICAL);
+        g.setPadding(dp(24), dp(8), dp(24), dp(low ? 8 : 40));
+        TextView hi = tv("שלום", low ? 28 : 36, TXT);
         hi.setTypeface(null, Typeface.BOLD);
         grad(hi);
-        TextView q = tv("מה לבדוק בטלפון?", 26, DIM);
-        q.setPadding(0, 0, 0, dp(24));
+        TextView q = tv("מה לבדוק בטלפון?", low ? 20 : 26, DIM);
+        q.setPadding(0, 0, 0, dp(low ? 12 : 24));
         g.addView(hi);
         g.addView(q);
         String[] chips = {"כמה צריכת ה-RAM הנוכחית?", "כמה זמן המכשיר דלוק?",
@@ -1414,14 +1422,17 @@ public class MainActivity extends Activity {
         for (final String c : chips) {
             TextView t = tv(c, 15, TXT);
             t.setBackground(rr(SURF, 16));
-            t.setPadding(dp(16), dp(12), dp(16), dp(12));
+            t.setPadding(dp(16), dp(low ? 8 : 12), dp(16), dp(low ? 8 : 12));
             click(t, new Runnable() { public void run() { hideIme(); onSend(c); } });
             LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(W, W);
             l.bottomMargin = dp(8);
             g.addView(t, l);
         }
-        greeting = g;
-        fl.addView(g, new FrameLayout.LayoutParams(M, W, Gravity.CENTER_VERTICAL));
+        ScrollView gs = new ScrollView(this);   // scrolls instead of cutting the last suggestion (keyboard open, tiny screen)
+        gs.setFillViewport(true);
+        gs.addView(g, new FrameLayout.LayoutParams(M, W));
+        greeting = gs;
+        fl.addView(gs, new FrameLayout.LayoutParams(M, M));
         col.addView(fl, lp(M, 0, 1f));
 
         LinearLayout wrap = new LinearLayout(this);
@@ -1439,7 +1450,7 @@ public class MainActivity extends Activity {
         click(pill, new Runnable() { public void run() { input.requestFocus(); showIme(input); } });
         input = new EditText(this);
         input.setBackground(null);
-        input.setHint("שאל את Phone Doctor");
+        input.setHint(chatHint());
         input.setHintTextColor(DIM);
         input.setTextColor(TXT);
         input.setTextSize(16);
@@ -1494,6 +1505,7 @@ public class MainActivity extends Activity {
         pill.addView(add, al);
         pill.addView(input, lp(0, W, 1f));
         micBtn = new Glyph(this, Glyph.MIC, TXT, dp(40));
+        micBtn.setContentDescription("הכתבה קולית");
         click(micBtn, new Runnable() { public void run() { onMic(); } });
         LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(dp(40), dp(40));
         ml.setMarginEnd(dp(6));
@@ -1595,7 +1607,7 @@ public class MainActivity extends Activity {
         if (input != null && st == Voice.LISTEN) input.setHint("מקשיב… דבר עכשיו");
         else if (input != null && st == Voice.RECORD) input.setHint("מקליט… לחץ 🎤 לסיום");
         else if (input != null && st == Voice.WORKING) input.setHint("מתמלל דרך Gemini…");
-        else if (input != null) input.setHint("שאל את Phone Doctor");
+        else if (input != null) input.setHint(chatHint());
     }
 
     void updateQueueBtn() {
@@ -2674,10 +2686,36 @@ public class MainActivity extends Activity {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
         r.setPadding(0, dp(10), 0, dp(10));
-        r.addView(tv(title, 15, TXT), lp(0, W, 1f));
-        r.addView(tv(value + "  \u2039", 13, DIM));
+        TextView t = tv(title, 15, TXT);
+        t.setGravity(Gravity.RIGHT);   // an English title (Root) also starts on the right
+        TextView v = tv("\u200F" + value + "\u200F  \u2039", 13, DIM);
+        if (value.length() > 18) {   // a long value next to the title would squeeze it to nothing on a small screen: put it below
+            LinearLayout two = vert();
+            two.addView(t);
+            v.setText(value);
+            v.setGravity(Gravity.RIGHT);
+            v.setPadding(0, dp(2), 0, 0);
+            two.addView(v);
+            r.addView(two, lp(0, W, 1f));
+            r.addView(tv("  \u2039", 13, DIM));
+        } else {
+            v.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 45 / 100);
+            r.addView(t, lp(0, W, 1f));
+            r.addView(v);
+        }
         click(r, onClick);
         return r;
+    }
+
+    /** One line, made smaller until it fits (small screens, large system font). */
+    void fitLine(TextView t, int max) {
+        t.setSingleLine(true);
+        float sp = t.getTextSize() / getResources().getDisplayMetrics().scaledDensity;
+        while (sp > 12 && t.getPaint().measureText(t.getText().toString()) > max) t.setTextSize(sp -= 1);
+    }
+
+    String chatHint() {
+        return getResources().getConfiguration().screenWidthDp < 360 || getResources().getConfiguration().fontScale > 1.2f ? "מה לבדוק?" : "שאל את Phone Doctor";
     }
 
     TextView pillBtn(String label, Runnable onClick) {

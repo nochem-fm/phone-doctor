@@ -355,6 +355,7 @@ public class BtActivity extends Activity {
         l.setGravity(Gravity.CENTER_VERTICAL);
         l.setPadding(0, dp(10), 0, dp(10));
         l.addView(title, new LinearLayout.LayoutParams(0, W, 1f));
+        val.setMaxWidth(getResources().getDisplayMetrics().widthPixels * 45 / 100);
         l.addView(val);
         click(l, r);
         return l;
