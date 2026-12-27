@@ -1,3 +1,5 @@
+<div dir="rtl">
+
 <p align="center"><img src="res/mipmap-xxxhdpi/ic_launcher.png" width="128" alt="Phone Doctor"></p>
 
 <h1 align="center">Phone Doctor</h1>
@@ -173,3 +175,5 @@ Phone Doctor הוא צ'אט בעברית שמחובר ל-Gemini של גוגל. �
 נבנה על ידי **[@נוחעם-FM](https://mitmachim.top/user/%D7%A0%D7%95%D7%97%D7%A2%D7%9D-fm)** מפורום מתמחים טופ.
 
 אינטרנט דרך מכשיר אחר: פיתוח מקורי של **שלמה רביב**.
+
+</div>
